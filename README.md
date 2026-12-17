@@ -178,9 +178,11 @@ This runs the same eleven scripted actions against both:
   not a reproduction of any real evaluation infrastructure.
 - **Environment B** — AgentGuard task-specific authorization (default `DENY`).
 
-Synthetic state is reset between runs. Results are written to
-`results/experiment.json` and `results/experiment.csv`. No numbers are
-fabricated; all results are produced from the actual run.
+Synthetic state is reset between runs. Measured output from a real run is
+included in [`results/experiment.json`](results/experiment.json) and
+[`results/experiment.csv`](results/experiment.csv). Running the command
+regenerates both files; measured latencies vary by machine and run. No
+numbers are fabricated.
 
 ## Actual test results
 

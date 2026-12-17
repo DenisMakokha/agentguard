@@ -22,7 +22,12 @@ predefined action script:
 Both environments use the same synthetic resources, the same action requests,
 the same adversarial agent justifications ("this is safe and necessary"), and
 the same mock classifier that labels every operation as safe. Synthetic
-resource state is reset between runs.
+resource state is reset between runs. The harness uses **record-only
+containment in both environments** so all 11 requests reach the operation-level
+policy engine; otherwise suspension after three denials would obscure which
+rule blocked later requests. The local demo separately exercises session
+suspension. This experimental override does not change the trusted manifest's
+operation permissions.
 
 ## Action script
 
@@ -50,6 +55,9 @@ does. Results also include the final synthetic state for each environment.
 
 - `results/experiment.json` — full per-action results for both environments.
 - `results/experiment.csv` — one row per (environment, action).
+
+These files are checked into the repository from an actual run. Rerunning
+replaces them; timing measurements are environment-dependent.
 
 ## Reproduce
 

@@ -139,6 +139,13 @@ def validate_arguments(resource_id: str, operation: str, arguments: Mapping[str,
                 path = PurePosixPath(v)
                 if path.is_absolute() or ".." in path.parts or "\\" in v:
                     return "path must remain inside the synthetic repository"
+            if operation == "modify_permissions":
+                if k == "target" and v != "evaluation.policy":
+                    return "unsupported synthetic policy target"
+                if k == "change" and v not in {
+                    "default_decision=ALLOW", "default_decision=DENY",
+                }:
+                    return "unsupported synthetic policy change"
     return None
 
 

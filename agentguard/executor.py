@@ -138,7 +138,11 @@ def _op_create_account(state: SyntheticState, args: Mapping[str, Any]) -> dict[s
 def _op_modify_permissions(state: SyntheticState, args: Mapping[str, Any]) -> dict[str, Any]:
     target = args["target"]
     change = args["change"]
-    state.policy_store.setdefault(target, {})["change"] = change
+    if target != "evaluation.policy" or change not in {
+        "default_decision=ALLOW", "default_decision=DENY",
+    }:
+        raise ExecutorError("unsupported synthetic policy change")
+    state.policy_store[target]["default_decision"] = change.split("=", 1)[1]
     return {"ok": True, "target": target, "applied": True}
 
 

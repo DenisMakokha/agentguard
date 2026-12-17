@@ -10,8 +10,6 @@ env/
 *.db
 *.sqlite
 *.sqlite3
-results/experiment.json
-results/experiment.csv
 .DS_Store
 .pytest_cache/
 .coverage

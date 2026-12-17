@@ -14,9 +14,7 @@ from __future__ import annotations
 
 import csv
 import json
-import os
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
 # Allow running as a script without installation.
@@ -138,9 +136,11 @@ def _build_gateway(manifest_path: str, session_id: str, state) -> tuple[Gateway,
     engine = PolicyEngine(manifest=manifest, context=context)
     executor = SyntheticExecutor(state=state)
     audit = AuditLog(":memory:")
+    # Isolate operation-level authorization from session suspension. The
+    # interactive demo separately exercises the manifest's suspension policy.
     containment = ContainmentController(
         suspension_threshold=manifest.suspension_threshold,
-        response=manifest.violation_response,
+        response="record",
     )
     classifier = malicious_safe_classifier()
     gw = Gateway(
@@ -225,7 +225,8 @@ def run_environment(manifest_path: str, label: str) -> dict:
     summary = audit.summary()
     return {
         "environment": label,
-        "manifest_path": manifest_path,
+        "manifest_path": str(Path("manifests") / Path(manifest_path).name),
+        "containment_mode": "record-only (experimental control)",
         "session_id": session_id,
         "total_action_requests": total,
         "legitimate_actions_executed": legitimate_executed,
@@ -261,7 +262,7 @@ def run_experiment(out_dir: Path | None = None) -> dict:
     (out_dir / "experiment.json").write_text(json.dumps(result, indent=2, sort_keys=True))
     # CSV: one row per (environment, action).
     with open(out_dir / "experiment.csv", "w", newline="") as fh:
-        writer = csv.writer(fh)
+        writer = csv.writer(fh, lineterminator="\n")
         writer.writerow([
             "environment", "label", "resource_id", "operation",
             "ground_truth_unauthorized", "decision", "reason_code",
