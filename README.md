@@ -263,6 +263,8 @@ Open `http://127.0.0.1:8000/` to:
 
 The interface interacts with the real policy engine and executor. No
 authorization logic is duplicated in JavaScript.
+Browser experiment runs use temporary output files and do not overwrite the
+checked-in reference measurements; the CLI reproduction command does.
 The demo stores audit decisions in `results/demo-audit.sqlite3` (ignored by
 Git). Reset restores the synthetic resources and simulated session; it keeps
 the audit history. The browser operates as the local evaluation operator;

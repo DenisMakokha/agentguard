@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -177,7 +178,10 @@ class DemoHandler(BaseHTTPRequestHandler):
             self._send_json(STATE.containment.status())
         elif path == "/api/experiment":
             from experiments.compare_environments import run_experiment
-            result = run_experiment()
+            # The browser's ad hoc run must not overwrite the checked-in
+            # reference measurements.
+            with tempfile.TemporaryDirectory() as directory:
+                result = run_experiment(out_dir=Path(directory))
             self._send_json(result)
         elif path == "/" or path == "/index.html":
             self._serve_static("index.html", "text/html; charset=utf-8")

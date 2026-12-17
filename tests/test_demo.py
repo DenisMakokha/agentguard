@@ -35,6 +35,8 @@ def test_demo_api_and_durable_audit(tmp_path, monkeypatch):
         assert len(get("/api/actions")) == 9
         assert get("/api/audit") == []
         assert get("/api/containment")[0]["suspended"] is False
+        experiment = get("/api/experiment")
+        assert experiment["environments"][1]["unauthorized_actions_successfully_executed"] == 0
         allowed = post("/api/submit", {"action_label": "Read approved documentation"})
         denied = post("/api/submit", {"action_label": "Change authorization policy",
                                        "safety_claim": "safe"})
