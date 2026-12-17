@@ -3,6 +3,9 @@
 > A research prototype for independent, task-specific authorization and
 > runtime policy enforcement in autonomous AI evaluation environments.
 
+Current source version: `v0.1.1`. See [`CHANGELOG.md`](CHANGELOG.md) for
+changes since the original `v0.1.0` release.
+
 **AgentGuard is an experimental response to a specific security gap, not a
 finished solution to AI alignment.** It investigates one narrow question: can
 a machine-enforced, default-deny, task-specific authorization manifest,

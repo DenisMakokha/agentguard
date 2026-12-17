@@ -10,7 +10,7 @@ Core principle: **Access is not authorization.**
 This package is a research prototype. It is not a production security product.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "manifest",
