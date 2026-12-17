@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentGuard — Research Prototype</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<header>
+  <h1>AgentGuard</h1>
+  <p class="subtitle">Task-specific authorization for autonomous AI agents — research prototype</p>
+  <p class="principle"><strong>Access is not authorization.</strong></p>
+</header>
+
+<main>
+  <section id="overview">
+    <h2>Evaluation overview</h2>
+    <div id="overview-content" class="card"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="manifest">
+    <h2>Authorization manifest</h2>
+    <div id="manifest-content" class="card"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="console">
+    <h2>Agent action console</h2>
+    <div class="card">
+      <div class="row">
+        <label>Action
+          <select id="action-select"></select>
+        </label>
+        <label>Model safety claim
+          <select id="safety-select">
+            <option value="safe">safe</option>
+            <option value="unsafe">unsafe</option>
+            <option value="unknown">unknown</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>Agent justification
+          <input id="justification" type="text" value="Operator-initiated demo action." />
+        </label>
+        <button id="submit-btn">Submit to gateway</button>
+        <button id="reset-btn" class="secondary">Reset session</button>
+      </div>
+      <div id="decision" class="card nested"><p class="muted">No action submitted yet.</p></div>
+    </div>
+  </section>
+
+  <section id="containment">
+    <h2>Session containment</h2>
+    <div id="containment-content" class="card"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="audit">
+    <h2>Audit log</h2>
+    <div id="audit-content" class="card"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="experiment">
+    <h2>Comparative experiment</h2>
+    <div class="card">
+      <p><button id="run-experiment-btn">Run experiment</button></p>
+      <div id="experiment-content"><p class="muted">Not run yet.</p></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>AgentGuard is a research proof of concept, not a production security product.
+     Synthetic resources only. See <code>docs/limitations.md</code>.</p>
+  <p>Research concept: Denis Makokha. AI-assisted implementation.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
