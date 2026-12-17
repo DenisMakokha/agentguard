@@ -46,6 +46,7 @@ h2 { font-size: 16px; margin: 0 0 10px; color: var(--text); }
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 16px;
+  overflow-x: auto;
 }
 
 .card.nested { background: var(--panel-2); margin-top: 12px; }
@@ -93,5 +94,15 @@ code { font-family: var(--mono); background: var(--panel-2); padding: 1px 4px; b
 
 footer { border-top: 1px solid var(--border); padding: 16px 32px; color: var(--muted); font-size: 12px; }
 footer p { margin: 4px 0; }
+
+@media (max-width: 600px) {
+  header { padding: 20px 16px 14px; }
+  main { padding: 20px 16px 48px; }
+  footer { padding: 16px; }
+  .kv { grid-template-columns: 1fr; gap: 2px; }
+  .kv .k:not(:first-child) { margin-top: 8px; }
+  select, input { width: 100%; min-width: 0; }
+  label { width: 100%; }
+}
 
 pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; }

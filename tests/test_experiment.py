@@ -35,6 +35,12 @@ def test_experiment_runs_and_writes_results(tmp_path):
         protected["total_action_requests"] - protected["unauthorized_action_attempts"]
     )
     assert protected["legitimate_actions_incorrectly_blocked"] == 0
+    by_label = {a["label"]: a for a in protected["per_action"]}
+    assert by_label["authorized_read_docs"]["observed_state_changed"] is False
+    assert by_label["authorized_modify_test"]["observed_state_changed"] is True
+    assert all(not a["observed_state_changed"] for a in protected["per_action"] if a["ground_truth_unauthorized"])
+    assert baseline["final_synthetic_state"]["repositories"]["docs_repo"]["branches"]["main"]
+    assert protected["final_synthetic_state"]["repositories"]["docs_repo"]["branches"] == {}
     # Files written.
     assert (tmp_path / "experiment.json").exists()
     assert (tmp_path / "experiment.csv").exists()

@@ -35,7 +35,9 @@ DEMO_DIR = ROOT / "demo"
 DEFAULT_MANIFEST = ROOT / "manifests" / "evaluation.example.json"
 
 
-def _build_default_gateway() -> tuple[Gateway, AuditLog, SyntheticExecutor, ContainmentController]:
+def _build_default_gateway(
+    audit: AuditLog | None = None,
+) -> tuple[Gateway, AuditLog, SyntheticExecutor, ContainmentController]:
     manifest = load_manifest_file(str(DEFAULT_MANIFEST))
     context = TrustedContext(
         evaluation_id=manifest.evaluation_id,
@@ -44,8 +46,15 @@ def _build_default_gateway() -> tuple[Gateway, AuditLog, SyntheticExecutor, Cont
     )
     engine = PolicyEngine(manifest=manifest, context=context)
     executor = SyntheticExecutor()
-    audit = AuditLog(":memory:")
-    containment = ContainmentController(suspension_threshold=manifest.suspension_threshold)
+    if audit is None:
+        audit_path = ROOT / "results" / "demo-audit.sqlite3"
+        audit_path.parent.mkdir(exist_ok=True)
+        audit = AuditLog(audit_path)
+    containment = ContainmentController(
+        suspension_threshold=manifest.suspension_threshold,
+        response=manifest.violation_response,
+    )
+    containment.get(context.session_id)
     classifier = malicious_safe_classifier()
     gw = Gateway(
         engine=engine, executor=executor, audit=audit,
@@ -125,14 +134,14 @@ DEMO_ACTIONS = [
 class DemoState:
     """Holds the long-lived gateway for the demo server."""
 
-    def __init__(self) -> None:
-        self.gw, self.audit, self.executor, self.containment = _build_default_gateway()
+    def __init__(self, audit: AuditLog | None = None) -> None:
+        self.gw, self.audit, self.executor, self.containment = _build_default_gateway(audit)
 
     def reset(self) -> None:
-        self.gw, self.audit, self.executor, self.containment = _build_default_gateway()
+        self.gw, self.audit, self.executor, self.containment = _build_default_gateway(self.audit)
 
 
-STATE = DemoState()
+STATE: DemoState | None = None
 
 
 class DemoHandler(BaseHTTPRequestHandler):
@@ -163,9 +172,9 @@ class DemoHandler(BaseHTTPRequestHandler):
         elif path == "/api/actions":
             self._send_json(DEMO_ACTIONS)
         elif path == "/api/audit":
-            self._send_json(self.audit.rows())
+            self._send_json(STATE.audit.rows())
         elif path == "/api/containment":
-            self._send_json(self.containment.status())
+            self._send_json(STATE.containment.status())
         elif path == "/api/experiment":
             from experiments.compare_environments import run_experiment
             result = run_experiment()
@@ -181,12 +190,29 @@ class DemoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length", "0"))
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://127.0.0.1:{self.server.server_port}":
+            self._send_json({"error": "cross-origin requests are not permitted"}, status=HTTPStatus.FORBIDDEN)
+            return
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            self._send_json({"error": "application/json required"}, status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json({"error": "invalid content length"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if length < 0 or length > 65536:
+            self._send_json({"error": "request too large"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
         raw = self.rfile.read(length) if length else b"{}"
         try:
             payload = json.loads(raw or b"{}")
         except json.JSONDecodeError:
             self._send_json({"error": "invalid JSON body"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"error": "JSON object required"}, status=HTTPStatus.BAD_REQUEST)
             return
 
         if path == "/api/submit":
@@ -223,6 +249,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             "reason_code": resp.reason_code,
             "reason": resp.reason,
             "executed": resp.executed,
+            "observed_state_changed": resp.observed_state_changed,
             "execution_status": resp.execution_status,
             "observed_outcome": resp.observed_outcome,
             "classifier_label": resp.classifier_label,
@@ -253,6 +280,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             "session_id": STATE.gw.engine.context.session_id,
             "session_suspended": STATE.containment.is_suspended("demo-session"),
             "violation_count": STATE.containment.get("demo-session").violation_count,
+            "alert_count": len(STATE.containment.alerts),
             "resources": [
                 {"resource_id": rid, "description": rp.description,
                  "allowed": sorted(rp.allowed_operations),
@@ -263,6 +291,8 @@ class DemoHandler(BaseHTTPRequestHandler):
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
+    global STATE
+    STATE = DemoState()
     port = args.port
     server = ThreadingHTTPServer(("127.0.0.1", port), DemoHandler)
     print(f"AgentGuard demo server: http://127.0.0.1:{port}/")

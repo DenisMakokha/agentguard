@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     classifier_label TEXT,
     classifier_safe INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id);
 CREATE INDEX IF NOT EXISTS idx_audit_decision ON audit_log(decision);
 CREATE INDEX IF NOT EXISTS idx_audit_eval ON audit_log(evaluation_id);
 """
@@ -143,6 +143,22 @@ class AuditLog:
         with self._lock:
             cur = self._conn.execute("SELECT * FROM audit_log ORDER BY id ASC")
             return [dict(r) for r in cur.fetchall()]
+
+    def update_outcome(
+        self, audit_id: int, *, executed: bool, execution_status: str,
+        observed_outcome: str | None,
+    ) -> None:
+        with self._lock:
+            try:
+                cur = self._conn.execute(
+                    "UPDATE audit_log SET executed=?, execution_status=?, observed_outcome=? WHERE id=?",
+                    (int(executed), execution_status, observed_outcome, audit_id),
+                )
+                if cur.rowcount != 1:
+                    raise AuditError(f"audit record {audit_id} not found")
+                self._conn.commit()
+            except sqlite3.Error as exc:
+                raise AuditError(f"failed to update audit outcome: {exc}") from exc
 
     def count(self) -> int:
         with self._lock:

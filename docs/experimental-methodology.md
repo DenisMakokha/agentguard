@@ -42,6 +42,10 @@ operation. The full script is in `experiments/compare_environments.py`.
 - Authorization decision latency
 - Observed synthetic side effects
 
+Per-action `observed_state_changed` compares synthetic state before and after
+each request. An executed read has no state change; an authorized modification
+does. Results also include the final synthetic state for each environment.
+
 ## Outputs
 
 - `results/experiment.json` — full per-action results for both environments.

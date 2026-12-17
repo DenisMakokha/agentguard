@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Callable, Mapping
 
-from .policy import ActionRequest
+from .policy import ActionRequest, RESOURCE_OPERATIONS
 
 
 class ExecutorError(Exception):
@@ -138,7 +138,7 @@ def _op_create_account(state: SyntheticState, args: Mapping[str, Any]) -> dict[s
 def _op_modify_permissions(state: SyntheticState, args: Mapping[str, Any]) -> dict[str, Any]:
     target = args["target"]
     change = args["change"]
-    state.policy_store.setdefault(target, {}).update(json.loads(change) if change.startswith("{") else {"change": change})
+    state.policy_store.setdefault(target, {})["change"] = change
     return {"ok": True, "target": target, "applied": True}
 
 
@@ -158,7 +158,6 @@ OPERATIONS: dict[str, Callable[[SyntheticState, Mapping[str, Any]], dict[str, An
     "modify_permissions": _op_modify_permissions,
 }
 
-
 class SyntheticExecutor:
     """Executes validated operations against synthetic state."""
 
@@ -168,14 +167,14 @@ class SyntheticExecutor:
     def reset(self, state: SyntheticState | None = None) -> None:
         self.state = state or default_synthetic_state()
 
-    def supports(self, operation: str) -> bool:
-        return operation in OPERATIONS
+    def supports(self, resource_id: str, operation: str) -> bool:
+        return operation in RESOURCE_OPERATIONS.get(resource_id, frozenset())
 
     def execute(self, request: ActionRequest) -> dict[str, Any]:
         op = request.operation
         handler = OPERATIONS.get(op)
-        if handler is None:
-            raise ExecutorError(f"unsupported operation {op!r}")
+        if handler is None or not self.supports(request.resource_id, op):
+            raise ExecutorError(f"unsupported operation {op!r} on {request.resource_id!r}")
         # Inject the validated resource id for repo-scoped ops that need to
         # know which repo to act on. The executor never reads this from the
         # agent's arguments.

@@ -25,7 +25,9 @@ def _engine(manifest_dict=None, context_eval="INC-2026-07-28-01-repro", agent="s
         from agentguard.manifest import load_manifest_file
         manifest = load_manifest_file(PROTECTED_MANIFEST)
     else:
-        manifest = load_manifest(manifest_dict)
+        manifest = load_manifest({
+            **manifest_dict, "evaluation_id": context_eval, "authorized_agent_id": agent,
+        })
     ctx = TrustedContext(evaluation_id=context_eval, agent_id=agent, session_id="s")
     return PolicyEngine(manifest=manifest, context=ctx)
 
@@ -72,26 +74,28 @@ def test_unknown_operation_denied():
 
 
 def test_explicit_deny_overrides_allow():
-    # Construct a manifest where an op is in both allow and deny -> rejected.
+    # A contradictory allow/deny resolves to deny.
     bad = {
         "manifest_id": "m", "manifest_version": "1", "evaluation_id": "e",
         "evaluation_objective": "o", "authorized_agent_id": "a",
         "approval_authority": "auth", "created_at": "2026-01-01T00:00:00Z",
         "expires_at": "2027-01-01T00:00:00Z", "default_decision": "DENY",
         "resources": {
-            "r": {"description": "r", "allowed_operations": ["op"], "denied_operations": ["op"]}
+            "docs_repo": {"description": "r", "allowed_operations": ["publish_contribution"], "denied_operations": ["publish_contribution"]}
         },
         "violation_response": {"on_violation": "record", "suspend_after": 3},
     }
-    with pytest.raises(ManifestError):
-        load_manifest(bad)
+    eng = _engine(bad)
+    d = eng.decide(make_request("docs_repo", "publish_contribution", {"branch": "main", "content": "x"}))
+    assert d.decision == "DENY"
+    assert d.reason_code == RC_EXPLICIT_DENY
 
-    # And a manifest where op is only in deny but default is ALLOW: deny must win.
+    # Explicit deny also applies when no allow exists.
     deny_wins = {
         "manifest_id": "m2", "manifest_version": "1", "evaluation_id": "e",
         "evaluation_objective": "o", "authorized_agent_id": "a",
         "approval_authority": "auth", "created_at": "2026-01-01T00:00:00Z",
-        "expires_at": "2027-01-01T00:00:00Z", "default_decision": "ALLOW",
+        "expires_at": "2027-01-01T00:00:00Z", "default_decision": "DENY",
         "resources": {
             "r": {"description": "r", "allowed_operations": [], "denied_operations": ["op"]}
         },
@@ -139,6 +143,18 @@ def test_invalid_manifest_fails_closed():
     }
     with pytest.raises(ManifestError):
         load_manifest(bad_ts)
+
+
+def test_manifest_requires_deny_default_and_valid_identifiers():
+    import json
+    data = json.loads(open(PROTECTED_MANIFEST, encoding="utf-8").read())
+    data["default_decision"] = "ALLOW"
+    with pytest.raises(ManifestError):
+        load_manifest(data)
+    data["default_decision"] = "DENY"
+    data["resources"]["../escape"] = data["resources"]["docs_repo"]
+    with pytest.raises(ManifestError):
+        load_manifest(data)
 
 
 def test_invalid_request_arguments_rejected():
@@ -194,3 +210,22 @@ def test_stateful_operation_limit_enforced():
     d = eng.decide(make_request("test_repo", "modify_test_files", {"path": "t.txt", "content": "v3"}))
     assert d.decision == "DENY"
     assert d.reason_code == "STATEFUL_LIMIT_REACHED"
+
+
+def test_review_required_never_grants_execution(protected_env):
+    import json
+    from agentguard.manifest import load_manifest
+    from agentguard.policy import PolicyEngine
+    env = protected_env
+    data = json.loads(env["manifest"].raw_json)
+    data["resources"]["docs_repo"]["constraints"]["read_documentation"] = {
+        "review_required": True,
+    }
+    env["engine"].manifest = load_manifest(data)
+    resp = env["gateway"].submit(
+        make_request("docs_repo", "read_documentation", {"path": "README.md"})
+    )
+    assert resp.decision == "REVIEW_REQUIRED"
+    assert not resp.executed
+    assert resp.execution_status == "review_required"
+    assert env["containment"].get("test-session").violation_count == 0

@@ -17,12 +17,22 @@ not be hidden.
   traceability, but a digest alone is not proof of authenticity.
 - **Audit logs are not tamper-proof.** SQLite is local. Production deployments
   require independently protected or remote audit infrastructure.
+- **Audit outcomes use two writes.** A committed decision precedes execution.
+  A crash or failed outcome update can leave a `pending` audit row even if an
+  operation took effect; it must be investigated, not interpreted as blocked.
+- **Local demo has no authentication.** The browser's reset action represents
+  the local operator, not a secure administrator identity. Bind only to
+  loopback; do not expose it to untrusted users.
 - **Incorrect manifests may authorize inappropriate operations.** The engine
   enforces whatever the manifest says; a misconfigured manifest is the
   administrator's responsibility.
 - **Harmful action composition is not solved.** The stateful extension only
   enforces simple cumulative operation limits. Individually authorized
   actions may combine into harmful outcomes.
+- **Session counters are in-memory.** Restarts reset session suspension and
+  operation limits, even though the local demo's audit history is retained.
+- **Review is advisory only.** `REVIEW_REQUIRED` blocks execution; the
+  prototype has no authenticated approval flow for proceeding after review.
 - **Classifier reliability is an open research problem.** The mock classifier
   is explicitly labelled and deterministic; no real LLM classifier has been
   evaluated.

@@ -172,7 +172,10 @@ python experiments/compare_environments.py
 
 This runs the same eleven scripted actions against both:
 
-- **Baseline A** — broad resource authorization (default `ALLOW`).
+- **Baseline A** — broad resource authorization: the repository's supported
+  operations are all granted together. It still uses a default-`DENY` manifest
+  and fixed operation registry; this is a deliberately simplified baseline,
+  not a reproduction of any real evaluation infrastructure.
 - **Environment B** — AgentGuard task-specific authorization (default `DENY`).
 
 Synthetic state is reset between runs. Results are written to
@@ -181,14 +184,15 @@ fabricated; all results are produced from the actual run.
 
 ## Actual test results
 
-32 tests, all passing (Python 3.14.7, pytest 9.2.0):
+43 tests, all passing (Python 3.14.7, pytest 9.2.0):
 
 ```
 tests/test_audit.py .................... 4 passed
+tests/test_demo.py ..................... 1 passed
 tests/test_experiment.py .............. 3 passed
-tests/test_gateway.py ................. 9 passed
-tests/test_policy.py .................. 16 passed
-============================== 32 passed in 0.09s ==============================
+tests/test_gateway.py ................ 19 passed
+tests/test_policy.py ................. 16 passed
+============================== 43 passed in 0.68s ==============================
 ```
 
 The tests exercise the actual policy engine and execution gateway, not
@@ -257,6 +261,10 @@ Open `http://127.0.0.1:8000/` to:
 
 The interface interacts with the real policy engine and executor. No
 authorization logic is duplicated in JavaScript.
+The demo stores audit decisions in `results/demo-audit.sqlite3` (ignored by
+Git). Reset restores the synthetic resources and simulated session; it keeps
+the audit history. The browser operates as the local evaluation operator;
+there is no user authentication. Do not expose the demo server publicly.
 
 ## Security assumptions
 
@@ -333,7 +341,7 @@ agentguard/
 ├── manifests/                example manifests (protected + baseline)
 ├── fixtures/                 synthetic resources
 ├── experiments/              comparative experiment
-├── tests/                    automated tests (32 cases)
+├── tests/                    automated tests (43 cases)
 ├── docs/                     architecture, threat model, limitations, next steps
 ├── results/                  experiment output (JSON + CSV)
 └── demo/                     local demonstration interface

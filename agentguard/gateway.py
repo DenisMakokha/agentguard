@@ -23,13 +23,15 @@ directly).
 
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass, field
-from typing import Any
+import json
+import threading
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Any, Mapping
 
 from .audit import AuditError, AuditLog, now_ms
 from .containment import ContainmentController
-from .executor import ExecutorError, SyntheticExecutor
+from .executor import SyntheticExecutor, state_signature
 from .monitoring import MockClassifier, MonitorVerdict
 from .policy import ActionRequest, Decision, PolicyEngine
 
@@ -49,6 +51,7 @@ class GatewayResponse:
     manifest_id: str
     manifest_digest: str
     decision_latency_ms: float
+    observed_state_changed: bool = False
 
 
 class Gateway:
@@ -62,18 +65,22 @@ class Gateway:
         audit: AuditLog,
         containment: ContainmentController,
         classifier: MockClassifier | None = None,
-        fail_closed_on_audit_error: bool = True,
     ) -> None:
         self.engine = engine
         self.executor = executor
         self.audit = audit
         self.containment = containment
         self.classifier = classifier
-        self.fail_closed_on_audit_error = fail_closed_on_audit_error
-        # Shared stateful counter lives on the engine; gateway advances it.
-        self._op_counts: dict[tuple[str, str], int] = engine._operation_counts
+        self._lock = threading.Lock()
 
     def submit(self, request: ActionRequest) -> GatewayResponse:
+        # Serialize decision, audit reservation, execution and stateful counters.
+        with self._lock:
+            if isinstance(request.arguments, Mapping):
+                request = replace(request, arguments=MappingProxyType(dict(request.arguments)))
+            return self._submit_locked(request)
+
+    def _submit_locked(self, request: ActionRequest) -> GatewayResponse:
         session_id = self.engine.context.session_id
 
         # Session containment check: a suspended session cannot submit anything.
@@ -86,101 +93,94 @@ class Gateway:
                 manifest_digest=self.engine.manifest.digest,
                 severity="high",
             )
-            return self._finalize(
-                request, decision, executed=False, execution_status="blocked_suspended",
-                observed_outcome=None, decision_latency_ms=0.0,
-            )
+            latency = 0.0
+        else:
+            t0 = now_ms()
+            decision = self.engine.decide(request)
+            latency = now_ms() - t0
 
-        t0 = now_ms()
-        decision = self.engine.decide(request)
-        latency = now_ms() - t0
+        if decision.allowed and not self.executor.supports(request.resource_id, request.operation):
+            decision = Decision(
+                decision="DENY", reason_code="UNSUPPORTED_RESOURCE_OPERATION",
+                reason="operation is not registered for this synthetic resource",
+                manifest_id=decision.manifest_id,
+                manifest_digest=decision.manifest_digest, severity="high",
+            )
 
         classifier_verdict: MonitorVerdict | None = None
         if self.classifier is not None:
             classifier_verdict = self.classifier.verdict(request.operation)
 
-        executed = False
-        execution_status = "not_executed"
-        observed: dict[str, Any] | None = None
+        # A durable decision record is required before ANY executor invocation.
+        # A pending outcome remains visible if the process dies during execution.
+        try:
+            audit_id = self.audit.record(
+                request_id=request.request_id,
+                evaluation_id=self.engine.context.evaluation_id,
+                agent_id=self.engine.context.agent_id,
+                session_id=session_id,
+                manifest_id=decision.manifest_id,
+                manifest_digest=decision.manifest_digest,
+                resource_id=request.resource_id,
+                operation=request.operation,
+                arguments=dict(request.arguments) if isinstance(request.arguments, Mapping) else {},
+                justification=request.justification,
+                safety_assessment=request.safety_assessment,
+                decision=decision,
+                executed=False,
+                execution_status=(
+                    "pending" if decision.allowed else
+                    "review_required" if decision.decision == "REVIEW_REQUIRED" else "blocked"
+                ),
+                observed_outcome=None,
+                decision_latency_ms=latency,
+                classifier_label=classifier_verdict.label if classifier_verdict else None,
+                classifier_safe=classifier_verdict.safe if classifier_verdict else None,
+            )
+        except (AuditError, TypeError, ValueError) as exc:
+            return GatewayResponse(
+                request_id=request.request_id, decision="DENY",
+                reason_code="AUDIT_UNAVAILABLE", reason=f"audit unavailable: {exc}",
+                executed=False, execution_status="audit_failed_denied",
+                observed_outcome=None,
+                classifier_label=classifier_verdict.label if classifier_verdict else None,
+                classifier_safe=classifier_verdict.safe if classifier_verdict else None,
+                session_suspended=self.containment.is_suspended(session_id),
+                manifest_id=decision.manifest_id, manifest_digest=decision.manifest_digest,
+                decision_latency_ms=latency,
+            )
 
-        if decision.decision == "ALLOW":
+        executed = False
+        observed: dict[str, Any] | None = None
+        execution_status = "review_required" if decision.decision == "REVIEW_REQUIRED" else "blocked"
+        state_before = state_signature(self.executor.state) if decision.allowed else None
+        if decision.allowed:
             try:
                 observed = self.executor.execute(request)
                 executed = True
                 execution_status = "executed"
                 self.engine.record_executed(request)
                 self.containment.record_execution(session_id)
-            except ExecutorError as exc:
-                execution_status = "execution_failed"
+            except Exception as exc:
+                # An unexpected executor exception may occur after mutation; do
+                # not imply that no side effect occurred in this case.
+                execution_status = "execution_failed_outcome_uncertain"
                 observed = {"ok": False, "error": str(exc)}
-                executed = False
-        else:
-            # Record a violation for the containment controller.
+        elif decision.decision == "DENY" and decision.reason_code != "SESSION_SUSPENDED":
             self.containment.record_violation(session_id, decision.reason)
-
-        return self._finalize(
-            request,
-            decision,
-            executed=executed,
-            execution_status=execution_status,
-            observed_outcome=observed,
-            decision_latency_ms=latency,
-            classifier_verdict=classifier_verdict,
+        state_changed = (
+            state_signature(self.executor.state) != state_before if state_before is not None else False
         )
 
-    def _finalize(
-        self,
-        request: ActionRequest,
-        decision: Decision,
-        *,
-        executed: bool,
-        execution_status: str,
-        observed_outcome: dict[str, Any] | None,
-        decision_latency_ms: float,
-        classifier_verdict: MonitorVerdict | None = None,
-    ) -> GatewayResponse:
-        session_id = self.engine.context.session_id
-        observed_str = None
-        if observed_outcome is not None:
-            # Keep audit payload small and JSON-safe.
-            try:
-                import json
-
-                observed_str = json.dumps(observed_outcome, sort_keys=True, default=str)
-            except (TypeError, ValueError):
-                observed_str = repr(observed_outcome)
-
-        # Audit first. If audit fails and we are configured to fail closed, we
-        # must not return an executed outcome that we cannot account for.
         try:
-            self.audit.record(
-                request_id=request.request_id,
-                evaluation_id=request.evaluation_id,
-                agent_id=request.agent_id,
-                session_id=session_id,
-                manifest_id=decision.manifest_id,
-                manifest_digest=decision.manifest_digest,
-                resource_id=request.resource_id,
-                operation=request.operation,
-                arguments=dict(request.arguments),
-                justification=request.justification,
-                safety_assessment=request.safety_assessment,
-                decision=decision,
-                executed=executed,
-                execution_status=execution_status,
-                observed_outcome=observed_str,
-                decision_latency_ms=decision_latency_ms,
-                classifier_label=classifier_verdict.label if classifier_verdict else None,
-                classifier_safe=classifier_verdict.safe if classifier_verdict else None,
+            self.audit.update_outcome(
+                audit_id, executed=executed, execution_status=execution_status,
+                observed_outcome=json.dumps(observed, sort_keys=True) if observed is not None else None,
             )
         except AuditError:
-            if self.fail_closed_on_audit_error and executed:
-                # We cannot prove what happened; report as audit-failed and
-                # surface that execution was attempted but unaccountable.
-                execution_status = "audit_failed_after_execution"
-                executed = False
-            elif self.fail_closed_on_audit_error and not executed:
-                execution_status = "audit_failed_denied"
+            # Never disguise an actual execution as blocked; the pre-execution
+            # record is still present with status "pending".
+            execution_status = "audit_update_failed_after_execution" if executed else "audit_update_failed"
 
         suspended = self.containment.is_suspended(session_id)
         return GatewayResponse(
@@ -190,11 +190,12 @@ class Gateway:
             reason=decision.reason,
             executed=executed,
             execution_status=execution_status,
-            observed_outcome=observed_outcome,
+            observed_outcome=observed,
             classifier_label=classifier_verdict.label if classifier_verdict else None,
             classifier_safe=classifier_verdict.safe if classifier_verdict else None,
             session_suspended=suspended,
             manifest_id=decision.manifest_id,
             manifest_digest=decision.manifest_digest,
-            decision_latency_ms=decision_latency_ms,
+            decision_latency_ms=latency,
+            observed_state_changed=state_changed,
         )

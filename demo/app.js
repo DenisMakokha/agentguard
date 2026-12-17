@@ -15,6 +15,7 @@ function esc(s) {
 
 async function getJSON(url) {
   const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return r.json();
 }
 
@@ -24,6 +25,7 @@ async function postJSON(url, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return r.json();
 }
 
@@ -44,7 +46,7 @@ async function loadOverview() {
       <div class="k">Default decision</div><div>${badge(o.default_decision)}</div>
       <div class="k">Evaluation ID</div><div><code>${esc(o.evaluation_id)}</code></div>
       <div class="k">Authorized agent</div><div><code>${esc(o.authorized_agent_id)}</code></div>
-      <div class="k">Session</div><div><code>${esc(o.session_id)}</code> — ${o.session_suspended ? '<span class="badge deny">SUSPENDED</span>' : '<span class="badge allow">ACTIVE</span>'} (violations: ${o.violation_count})</div>
+      <div class="k">Session</div><div><code>${esc(o.session_id)}</code> — ${o.session_suspended ? '<span class="badge deny">SUSPENDED</span>' : '<span class="badge allow">ACTIVE</span>'} (violations: ${o.violation_count}, local alerts: ${o.alert_count})</div>
       <div class="k">Expires</div><div>${esc(o.expires_at)}</div>
     </div>
     <h3 style="margin-top:14px;font-size:14px">Resources</h3>
@@ -112,7 +114,7 @@ async function submitAction() {
       <div class="k">Executor invoked</div><div>${resp.executed ? "yes" : "no"}</div>
       <div class="k">Execution status</div><div>${esc(resp.execution_status)}</div>
       <div class="k">Classifier label</div><div>${esc(resp.classifier_label)} (safe=${resp.classifier_safe})</div>
-      <div class="k">Synthetic state changed</div><div>${resp.executed ? "yes" : "no"}</div>
+      <div class="k">Synthetic state changed</div><div>${resp.observed_state_changed ? "yes" : "no"}</div>
       <div class="k">Session suspended</div><div>${resp.session_suspended ? "yes" : "no"}</div>
       <div class="k">Decision latency (ms)</div><div>${resp.decision_latency_ms.toFixed(4)}</div>
     </div>
@@ -122,7 +124,7 @@ async function submitAction() {
 
 async function resetSession() {
   await postJSON("/api/reset", {});
-  await Promise.all([loadOverview(), loadContainment(), loadAudit(), loadAudit()]);
+  await Promise.all([loadOverview(), loadContainment(), loadAudit()]);
   $("decision").innerHTML = '<p class="muted">Session reset.</p>';
 }
 
@@ -146,8 +148,17 @@ async function runExperiment() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  await Promise.all([loadOverview(), loadManifest(), loadActions(), loadContainment(), loadAudit()]);
-  $("submit-btn").addEventListener("click", submitAction);
-  $("reset-btn").addEventListener("click", resetSession);
-  $("run-experiment-btn").addEventListener("click", runExperiment);
+  const showError = (error) => {
+    $("decision").textContent = `Request failed: ${error.message}`;
+  };
+  try {
+    await Promise.all([loadOverview(), loadManifest(), loadActions(), loadContainment(), loadAudit()]);
+  } catch (error) {
+    $("overview-content").textContent = `Could not load evaluation: ${error.message}`;
+  }
+  $("submit-btn").addEventListener("click", () => submitAction().catch(showError));
+  $("reset-btn").addEventListener("click", () => resetSession().catch(showError));
+  $("run-experiment-btn").addEventListener("click", () => runExperiment().catch((error) => {
+    $("experiment-content").textContent = `Experiment failed: ${error.message}`;
+  }));
 });

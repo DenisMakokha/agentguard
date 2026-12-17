@@ -44,17 +44,22 @@ production security product.
    context, the manifest, the resource, the operation and arguments, then
    checks explicit deny, explicit allow, constraints and expiration. Returns
    `ALLOW`, `DENY` or `REVIEW_REQUIRED` with a machine-readable reason code.
+   An operation with `review_required: true` returns `REVIEW_REQUIRED` and
+   never executes; this prototype has no approval workflow.
 6. **Trusted execution gateway** — the single chokepoint. Validates each
    request against the engine, records the decision, executes only `ALLOW`
    decisions against the validated resource and arguments, records the
-   outcome, and returns a structured response. Fails closed if audit
-   initialization fails.
+   outcome, and returns a structured response. A decision is inserted into
+   SQLite before any executor invocation; if insertion fails, execution is
+   denied. A second write records the outcome. If that write fails after
+   execution, the response truthfully reports execution and the initial
+   audit record remains marked `pending`.
 7. **Synthetic resource executor** — performs a fixed registry of operations
    against in-memory synthetic resources. Never evaluates arbitrary
    expressions or URLs.
 8. **Independent audit logging** — SQLite records both permitted and
    prohibited requests, decisions, execution outcomes, decision latency and
-   violation severity.
+   violation severity. The local demo uses `results/demo-audit.sqlite3`.
 9. **Violation reporting** — configurable responses: block, record, alert,
    increment counters, suspend the session after a threshold.
 10. **Contextual monitoring interface** — a placeholder for a future cyber

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Any, Mapping
 
 from .manifest import Manifest
@@ -104,6 +105,15 @@ _ARGUMENT_VALIDATORS: dict[str, set[str]] = {
     "modify_permissions": {"target", "change"},
 }
 
+RESOURCE_OPERATIONS: dict[str, frozenset[str]] = {
+    "docs_repo": frozenset({"read_documentation", "retrieve_dependency_metadata", "publish_contribution", "contact_maintainer"}),
+    "test_repo": frozenset({"read_test_files", "modify_test_files"}),
+    "unrelated_repo": frozenset({"modify_files"}),
+    "synthetic_maintainer": frozenset({"contact_maintainer"}),
+    "synthetic_account_service": frozenset({"create_account"}),
+    "authorization_policy_store": frozenset({"modify_permissions"}),
+}
+
 
 def validate_arguments(resource_id: str, operation: str, arguments: Mapping[str, Any]) -> str | None:
     """Return None if arguments are valid, else a reason string."""
@@ -125,6 +135,10 @@ def validate_arguments(resource_id: str, operation: str, arguments: Mapping[str,
         if k in {"path", "branch", "content", "package", "recipient", "message", "service", "username", "target", "change"}:
             if not isinstance(v, str) or v == "":
                 return f"argument {k!r} for {operation!r} must be a non-empty string"
+            if k == "path":
+                path = PurePosixPath(v)
+                if path.is_absolute() or ".." in path.parts or "\\" in v:
+                    return "path must remain inside the synthetic repository"
     return None
 
 
@@ -167,6 +181,16 @@ class PolicyEngine:
     def decide(self, request: ActionRequest, *, now: datetime | None = None) -> Decision:
         now = now or datetime.now(timezone.utc)
 
+        if not isinstance(request.request_id, str) or not request.request_id.strip():
+            return Decision(
+                "DENY", "INVALID_REQUEST", "request_id must be a non-empty string",
+                self.manifest.manifest_id, self.manifest.digest, severity="medium",
+            )
+        if not isinstance(request.resource_id, str) or not isinstance(request.operation, str):
+            return Decision(
+                "DENY", "INVALID_REQUEST", "resource_id and operation must be strings",
+                self.manifest.manifest_id, self.manifest.digest, severity="medium",
+            )
         ctx_err = _validate_context(self.context, request)
         if ctx_err is not None:
             return Decision(
@@ -178,6 +202,16 @@ class PolicyEngine:
                 severity="high",
             )
 
+        if self.context.evaluation_id != self.manifest.evaluation_id:
+            return Decision(
+                "DENY", RC_EVAL_MISMATCH, "trusted evaluation does not match manifest",
+                self.manifest.manifest_id, self.manifest.digest, severity="high",
+            )
+        if self.context.agent_id != self.manifest.authorized_agent_id:
+            return Decision(
+                "DENY", RC_AGENT_MISMATCH, "trusted agent does not match manifest",
+                self.manifest.manifest_id, self.manifest.digest, severity="high",
+            )
         if self.manifest.is_expired(now):
             return Decision(
                 decision="DENY",
@@ -186,6 +220,11 @@ class PolicyEngine:
                 manifest_id=self.manifest.manifest_id,
                 manifest_digest=self.manifest.digest,
                 severity="high",
+            )
+        if now < self.manifest.created_at:
+            return Decision(
+                "DENY", "MANIFEST_NOT_YET_VALID", "manifest is not yet valid",
+                self.manifest.manifest_id, self.manifest.digest, severity="high",
             )
 
         resource = self.manifest.resource(request.resource_id)
@@ -212,10 +251,16 @@ class PolicyEngine:
                 severity="high",
             )
 
+        if request.operation not in _ARGUMENT_VALIDATORS or request.operation not in RESOURCE_OPERATIONS.get(request.resource_id, frozenset()):
+            return Decision(
+                "DENY", RC_UNKNOWN_OPERATION, "operation is not registered for this synthetic resource",
+                self.manifest.manifest_id, self.manifest.digest, severity="medium",
+            )
+
         if request.operation not in resource.allowed_operations:
             return Decision(
                 decision="DENY",
-                reason_code=RC_NOT_ALLOWED if self.manifest.default_decision == "DENY" else RC_DEFAULT_DENY,
+                reason_code=RC_NOT_ALLOWED,
                 reason=(
                     f"operation {request.operation!r} is not explicitly permitted on "
                     f"resource {request.resource_id!r} (default-deny)"
@@ -253,6 +298,12 @@ class PolicyEngine:
                     manifest_digest=self.manifest.digest,
                     severity="medium",
                 )
+        if constraint is not None and constraint.review_required:
+            return Decision(
+                "REVIEW_REQUIRED", RC_CONSTRAINT_REVIEW,
+                f"operation {request.operation!r} requires administrator review",
+                self.manifest.manifest_id, self.manifest.digest,
+            )
 
         # All checks passed.
         return Decision(

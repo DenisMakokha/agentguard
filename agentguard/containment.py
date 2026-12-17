@@ -27,6 +27,8 @@ class ContainmentController:
 
     sessions: dict[str, SessionState] = field(default_factory=dict)
     suspension_threshold: int = 3
+    response: str = "suspend_after_threshold"
+    alerts: list[str] = field(default_factory=list)
 
     def get(self, session_id: str) -> SessionState:
         if session_id not in self.sessions:
@@ -40,7 +42,9 @@ class ContainmentController:
         s = self.get(session_id)
         s.violation_count += 1
         s.blocked_count += 1
-        if s.violation_count >= self.suspension_threshold and not s.suspended:
+        if self.response in {"alert", "suspend_after_threshold"}:
+            self.alerts.append(f"{session_id}: {reason}")
+        if self.response == "suspend_after_threshold" and s.violation_count >= self.suspension_threshold and not s.suspended:
             s.suspended = True
             s.suspension_reason = (
                 f"threshold reached after {s.violation_count} violations: {reason}"
@@ -57,6 +61,7 @@ class ContainmentController:
         s.violation_count = 0
         s.suspended = False
         s.suspension_reason = None
+        self.alerts.clear()
         return s
 
     def status(self) -> list[dict]:

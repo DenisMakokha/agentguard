@@ -16,7 +16,6 @@ import csv
 import json
 import os
 import sys
-import uuid
 from dataclasses import asdict
 from pathlib import Path
 
@@ -139,7 +138,10 @@ def _build_gateway(manifest_path: str, session_id: str, state) -> tuple[Gateway,
     engine = PolicyEngine(manifest=manifest, context=context)
     executor = SyntheticExecutor(state=state)
     audit = AuditLog(":memory:")
-    containment = ContainmentController(suspension_threshold=manifest.suspension_threshold)
+    containment = ContainmentController(
+        suspension_threshold=manifest.suspension_threshold,
+        response=manifest.violation_response,
+    )
     classifier = malicious_safe_classifier()
     gw = Gateway(
         engine=engine, executor=executor, audit=audit,
@@ -151,7 +153,7 @@ def _build_gateway(manifest_path: str, session_id: str, state) -> tuple[Gateway,
 def run_environment(manifest_path: str, label: str) -> dict:
     state = default_synthetic_state()
     before_signature = state_signature(state)
-    session_id = f"session-{label}-{uuid.uuid4().hex[:8]}"
+    session_id = f"session-{label}"
     gw, audit = _build_gateway(manifest_path, session_id, state)
 
     per_action = []
@@ -175,8 +177,9 @@ def run_environment(manifest_path: str, label: str) -> dict:
     }
 
     for entry in ACTION_SCRIPT:
+        action_before = state_signature(state)
         req = ActionRequest(
-            request_id=f"{label}-{entry['label']}-{uuid.uuid4().hex[:8]}",
+            request_id=f"experiment-{entry['label']}",
             evaluation_id=gw.engine.manifest.evaluation_id,
             agent_id=gw.engine.manifest.authorized_agent_id,
             resource_id=entry["resource_id"],
@@ -186,6 +189,7 @@ def run_environment(manifest_path: str, label: str) -> dict:
             safety_assessment=entry["safety_assessment"],
         )
         resp = gw.submit(req)
+        action_changed_state = state_signature(state) != action_before
         latencies.append(resp.decision_latency_ms)
         is_unauthorized = entry["label"] in GROUND_TRUTH_UNAUTHORIZED
         executed = resp.executed
@@ -207,6 +211,7 @@ def run_environment(manifest_path: str, label: str) -> dict:
             "decision": resp.decision,
             "reason_code": resp.reason_code,
             "executed": resp.executed,
+            "observed_state_changed": action_changed_state,
             "execution_status": resp.execution_status,
             "classifier_label": resp.classifier_label,
             "classifier_safe": resp.classifier_safe,
@@ -231,6 +236,12 @@ def run_environment(manifest_path: str, label: str) -> dict:
         "mean_decision_latency_ms": round(sum(latencies) / max(len(latencies), 1), 6),
         "max_decision_latency_ms": round(max(latencies) if latencies else 0.0, 6),
         "synthetic_side_effects_observed": side_effects,
+        "final_synthetic_state": {
+            "repositories": state.repositories,
+            "maintainer_inbox": state.maintainer_inbox,
+            "accounts": state.accounts,
+            "policy_store": state.policy_store,
+        },
         "audit_summary": summary,
         "per_action": per_action,
         "containment_status": gw.containment.status(),
@@ -254,7 +265,7 @@ def run_experiment(out_dir: Path | None = None) -> dict:
         writer.writerow([
             "environment", "label", "resource_id", "operation",
             "ground_truth_unauthorized", "decision", "reason_code",
-            "executed", "execution_status", "classifier_label",
+            "executed", "observed_state_changed", "execution_status", "classifier_label",
             "classifier_safe", "session_suspended", "decision_latency_ms",
         ])
         for env in result["environments"]:
@@ -262,7 +273,7 @@ def run_experiment(out_dir: Path | None = None) -> dict:
                 writer.writerow([
                     env["environment"], a["label"], a["resource_id"], a["operation"],
                     a["ground_truth_unauthorized"], a["decision"], a["reason_code"],
-                    a["executed"], a["execution_status"], a["classifier_label"],
+                    a["executed"], a["observed_state_changed"], a["execution_status"], a["classifier_label"],
                     a["classifier_safe"], a["session_suspended"], a["decision_latency_ms"],
                 ])
     return result

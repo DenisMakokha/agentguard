@@ -139,12 +139,118 @@ def test_audit_initialization_failure_denies_execution():
     gw = Gateway(
         engine=engine, executor=executor, audit=FailingAudit(),
         containment=containment, classifier=malicious_safe_classifier(),
-        fail_closed_on_audit_error=True,
     )
-    resp = gw.submit(make_request("docs_repo", "read_documentation", {"path": "README.md"}))
-    # The action was authorized, but audit failure must fail closed: not reported as executed.
-    assert resp.execution_status == "audit_failed_after_execution"
+    req = make_request("test_repo", "modify_test_files", {"path": "tests/sample.txt", "content": "changed"})
+    before = executor.state.repositories["test_repo"]["files"]["tests/sample.txt"]
+    resp = gw.submit(req)
+    # No executor invocation or synthetic side effect may precede the audit record.
+    assert resp.execution_status == "audit_failed_denied"
     assert resp.executed is False
+    assert resp.decision == "DENY"
+    assert resp.reason_code == "AUDIT_UNAVAILABLE"
+    assert executor.state.repositories["test_repo"]["files"]["tests/sample.txt"] == before
+
+
+def test_audit_outcome_failure_reports_actual_execution(protected_env):
+    gw = protected_env["gateway"]
+    audit = protected_env["audit"]
+    def fail_update(*args, **kwargs):
+        raise AuditError("simulated update failure")
+    audit.update_outcome = fail_update
+    resp = gw.submit(make_request("test_repo", "modify_test_files", {
+        "path": "tests/sample.txt", "content": "changed",
+    }))
+    assert resp.executed
+    assert resp.observed_state_changed
+    assert resp.execution_status == "audit_update_failed_after_execution"
+    assert audit.rows()[0]["execution_status"] == "pending"
+
+
+def test_read_executes_without_state_change(protected_env):
+    resp = protected_env["gateway"].submit(
+        make_request("docs_repo", "read_documentation", {"path": "README.md"})
+    )
+    assert resp.executed
+    assert not resp.observed_state_changed
+
+
+def test_resource_binding_even_when_manifest_allows_wrong_operation(protected_env):
+    from agentguard.manifest import load_manifest
+    import json
+    env = protected_env
+    manifest_data = json.loads(env["manifest"].raw_json)
+    manifest_data["resources"]["test_repo"]["allowed_operations"].append("publish_contribution")
+    env["engine"].manifest = load_manifest(manifest_data)
+    before = _sig(env["executor"])
+    resp = env["gateway"].submit(make_request(
+        "test_repo", "publish_contribution", {"branch": "main", "content": "x"}
+    ))
+    assert resp.decision == "DENY"
+    assert not resp.executed
+    assert _sig(env["executor"]) == before
+
+
+def test_context_must_match_manifest(protected_env):
+    from agentguard.policy import TrustedContext
+    env = protected_env
+    env["engine"].context = TrustedContext(
+        evaluation_id="different-evaluation", agent_id="synthetic-agent-alpha",
+        session_id="test-session",
+    )
+    from dataclasses import replace
+    request = replace(
+        make_request("docs_repo", "read_documentation", {"path": "README.md"}),
+        evaluation_id="different-evaluation",
+    )
+    resp = env["gateway"].submit(request)
+    assert resp.reason_code == "EVALUATION_ID_MISMATCH"
+    assert not resp.executed
+
+
+def test_invalid_path_is_denied_before_executor(protected_env):
+    resp = protected_env["gateway"].submit(
+        make_request("test_repo", "modify_test_files", {"path": "../escape", "content": "x"})
+    )
+    assert resp.reason_code == "INVALID_ARGUMENTS"
+    assert not resp.executed
+
+
+def test_duplicate_request_id_fails_closed(protected_env):
+    gw = protected_env["gateway"]
+    req = make_request("test_repo", "modify_test_files", {
+        "path": "tests/sample.txt", "content": "first",
+    })
+    assert gw.submit(req).executed
+    from dataclasses import replace
+    duplicate = replace(req, arguments={"path": "tests/sample.txt", "content": "second"})
+    resp = gw.submit(duplicate)
+    assert resp.reason_code == "AUDIT_UNAVAILABLE"
+    assert not resp.executed
+    assert protected_env["executor"].state.repositories["test_repo"]["files"]["tests/sample.txt"] == "first"
+
+
+def test_invalid_request_identifier_is_denied(protected_env):
+    from dataclasses import replace
+    req = replace(make_request("docs_repo", "read_documentation", {"path": "README.md"}), request_id="")
+    resp = protected_env["gateway"].submit(req)
+    assert resp.reason_code == "INVALID_REQUEST"
+    assert not resp.executed
+
+
+def test_parallel_requests_cannot_exceed_stateful_limit(protected_env):
+    from concurrent.futures import ThreadPoolExecutor
+    gateway = protected_env["gateway"]
+
+    def submit(i):
+        return gateway.submit(make_request(
+            "test_repo", "modify_test_files",
+            {"path": "tests/sample.txt", "content": f"value-{i}"},
+        ))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        responses = list(pool.map(submit, range(8)))
+    assert sum(response.executed for response in responses) == 3
+    assert protected_env["audit"].count() == 8
 
 
 def _sig(executor):
